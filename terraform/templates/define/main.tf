@@ -83,6 +83,9 @@ locals {
   workspace_namespace = "coder-ws-${lower(data.coder_workspace_owner.me.name)}-${lower(data.coder_workspace.me.name)}"
 
   repo_dir = "/home/coder/${basename(trimsuffix(data.coder_parameter.repo_url.value, ".git"))}"
+
+  # Agent Firewall's config needs the bare host, not the full access URL.
+  coder_domain = regex("^https?://([^/:]+)", data.coder_workspace.me.access_url)[0]
 }
 
 # ── Workspace namespace ────────────────────────────────────────────────────────
@@ -173,6 +176,9 @@ resource "coder_agent" "main" {
     GITHUB_TOKEN = data.coder_external_auth.github.access_token
     # Lets `task build` print the port-forward command for this workspace.
     CODER_WORKSPACE_NAME = data.coder_workspace.me.name
+    # Lets the agent-firewall wrapper authenticate to submit audit logs (same mechanism as coder-login).
+    CODER_SESSION_TOKEN = data.coder_workspace_owner.me.session_token
+    CODER_URL           = data.coder_workspace.me.access_url
   }
 
   # Blocking: agent doesn't report ready until startup script exits.
@@ -199,6 +205,11 @@ resource "coder_agent" "main" {
     # ── go-task — drives the cloned repo's Taskfile ───────────────────────────
     if ! command -v task &>/dev/null; then
       sh -c "$(curl -fsSL https://taskfile.dev/install.sh)" -- -d -b "$HOME/.local/bin" 2>/dev/null
+    fi
+
+    # tmux keeps the Claude Code session alive across browser disconnects — not in the base image.
+    if ! command -v tmux &>/dev/null; then
+      sudo apt-get update -qq && sudo apt-get install -y -qq tmux
     fi
 
     # ── Clone (or update) repository ───────────────────────────────────────────
@@ -273,6 +284,76 @@ module "code_server" {
   settings   = { "workbench.colorTheme" = "Default Dark Modern" }
 }
 
+# ── AI agent — Claude Code behind Agent Firewall ────────────────────────────────
+# enable_ai_gateway authenticates via the owner's Coder session token — no API key issued.
+# allowedProviders=["customEndpoint"] (managed-settings.json) blocks /login from being
+# usable, since Agent Firewall below only wraps this app's own command, not other terminals.
+module "claude-code" {
+  source   = "registry.coder.com/coder/claude-code/coder"
+  version  = "5.5.2"
+  agent_id = coder_agent.main.id
+  workdir  = local.repo_dir
+
+  install_claude_code   = true
+  enable_ai_gateway     = true
+  authentication_config = "managed_settings"
+  managed_settings = {
+    allowedProviders = ["customEndpoint"]
+  }
+}
+
+# Default-deny — anything not listed below (e.g. an exfil attempt) is blocked and
+# logged as decision=deny. jail_type=nsjail: landjail needs Landlock ABI v4 (kernel
+# 6.7+), unavailable on this AMI's 6.1 kernel.
+module "agent-firewall" {
+  source   = "registry.coder.com/coder/agent-firewall/coder"
+  version  = "0.0.4"
+  agent_id = coder_agent.main.id
+
+  agent_firewall_config = <<-YAML
+    allowlist:
+      - domain=${local.coder_domain}
+      - domain=github.com
+      - domain=www.github.com
+      - domain=api.github.com
+      - domain=raw.githubusercontent.com
+      - domain=codeload.github.com
+      - domain=objects.githubusercontent.com
+      - domain=registry-1.docker.io
+      - domain=auth.docker.io
+      - domain=index.docker.io
+      - domain=production.cloudflare.docker.com
+      - domain=pypi.org
+      - domain=files.pythonhosted.org
+    jail_type: nsjail
+    log_dir: /tmp/agent_firewall_logs
+    log_level: warn
+    proxy_port: 8087
+  YAML
+}
+
+resource "coder_app" "claude_code" {
+  agent_id     = coder_agent.main.id
+  slug         = "claude-code"
+  display_name = "Claude Code"
+  icon         = "/icon/claude.svg"
+  share        = "owner"
+
+  command = <<-EOT
+    #!/usr/bin/env bash
+    set -e
+    export PATH="$HOME/.local/bin:$PATH"
+    # Module install scripts run async at boot — wait for both before exec.
+    until [ -x "${module.agent-firewall.agent_firewall_wrapper_path}" ] && command -v claude &>/dev/null; do
+      sleep 1
+    done
+    cd "${local.repo_dir}"
+    # The trust prompt is pre-accepted for this dir, not $HOME.
+    exec tmux new-session -A -s claude-code \
+      '"${module.agent-firewall.agent_firewall_wrapper_path}" --config="${module.agent-firewall.agent_firewall_config_path}" -- claude'
+  EOT
+}
+
 # ── Workspace pod ──────────────────────────────────────────────────────────────
 # Single container — rootless Podman needs no privileged daemon sidecar.
 
@@ -294,9 +375,7 @@ resource "kubernetes_pod" "workspace" {
     }
     annotations = {
       "coder.com/workspace-id" = data.coder_workspace.me.id
-      # Part of Coder's own documented rootless-Podman recipe
-      # (docker-in-workspaces#rootless-podman) — kept for fidelity even
-      # though fuse-overlayfs (not real multi-UID mapping) is what
+      # From Coder's own rootless-Podman recipe — fuse-overlayfs is what
       # actually unblocks the build on this cluster's AL2023 nodes.
       "container.apparmor.security.beta.kubernetes.io/workspace" = "unconfined"
     }
@@ -356,6 +435,13 @@ resource "kubernetes_pod" "workspace" {
       image   = "codercom/example-podman:ubuntu"
       command = ["/bin/bash", "-c", coder_agent.main.init_script]
 
+      # nsjail (Agent Firewall) self-escalates via sudo/setpriv using these.
+      security_context {
+        capabilities {
+          add = ["NET_ADMIN", "SYS_ADMIN"]
+        }
+      }
+
       env {
         name  = "CODER_AGENT_TOKEN"
         value = coder_agent.main.token
@@ -370,9 +456,8 @@ resource "kubernetes_pod" "workspace" {
           cpu    = local.size.cpu_lim
           memory = local.size.mem_lim
           # Schedulable, kubelet-accounted /dev/fuse — granted by
-          # smarter-device-manager on the workspaces node pool (see
-          # coder-team-cluster-demo/terraform/cluster/fuse-device-plugin.tf).
-          # fuse-overlayfs needs this; not a hostPath device mount.
+          # smarter-device-manager on the workspaces node pool, not a
+          # hostPath mount.
           "smarter-devices/fuse" = "1"
         }
       }
