@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # Provision a developer workspace from the api-python-podman-workspace
-# template. The workspace is pre-configured with the IDE, rootless Podman,
-# and repo — zero setup for the developer.
-# Requires: a reachable, initialised Coder control plane — see README Prerequisites.
+# template. Requires a reachable, initialised Coder control plane.
 
 set -euo pipefail
 

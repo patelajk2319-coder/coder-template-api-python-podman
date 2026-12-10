@@ -20,10 +20,8 @@ require_coder_reachable() {
   exit 1
 }
 
-# Logs in as CODER_ADMIN_EMAIL/CODER_ADMIN_PASSWORD and authenticates the
-# coder CLI against CODER_URL. Requires all three to already be set. Sets
-# TOKEN in the caller's shell (deliberately not `local`) for scripts that also
-# need it for direct API calls the coder CLI doesn't cover.
+# Logs the coder CLI into CODER_URL. Sets TOKEN in the caller's shell
+# (not `local`) for scripts that also need it for direct API calls.
 coder_login() {
   TOKEN=$(curl -sf -X POST "${CODER_URL}/api/v2/users/login" \
     -H "Content-Type: application/json" \
