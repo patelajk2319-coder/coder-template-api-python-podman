@@ -6,8 +6,8 @@ Coder workspace template for [api-python-podman](https://github.com/patelajk2319
 
 - A reachable Coder URL, admin credentials, a `coderd` API token
 - GitHub external auth configured on the control plane
-- Workspaces node pool running `smarter-device-manager`
-  (`coder-team-cluster-demo`) — rootless Podman needs `/dev/fuse`
+- Workspaces node pool running `smarter-device-manager` — rootless Podman
+  needs `/dev/fuse`
 
 ```bash
 brew install terraform coder go-task shellcheck
@@ -18,11 +18,19 @@ brew install terraform coder go-task shellcheck
 ```bash
 git clone https://github.com/patelajk2319-coder/coder-template-api-python-podman.git
 cd coder-template-api-python-podman
-cp .env.example .env    # fill in values — each one is commented
-task up                 # validate, then push the template
-task workspace           # provision a workspace (first time needs GitHub auth in browser)
-task logs                 # tail startup logs
+cp .env.example .env   # fill in values — each one is commented
+task up                # validate, then push the template
+task workspace          # provision a workspace (first time needs GitHub auth in browser)
+task logs                # tail startup logs
 ```
+
+## Network Isolation
+
+Each workspace Pod can only reach the Coder control plane directly and
+everything else through a per-workspace Squid proxy (allowlisted domains
+only), enforced by a NetworkPolicy. Pick kernel isolation (`none` or
+`gvisor`) at workspace creation — `gvisor` needs the platform's team
+cluster to have gVisor installed (`coder-demo-eks`).
 
 ## Local API Access
 
