@@ -1,7 +1,6 @@
 # shellcheck shell=bash
-# Wraps the coder CLI in a detached process session via os.setsid() so it
-# cannot open /dev/tty and leak terminal escape sequences into the parent
-# shell's input buffer. Source this before any coder invocation.
+# Wraps the coder CLI in a detached session (os.setsid) so it can't leak
+# terminal escape sequences into the parent shell.
 
 coder() {
   python3 -c "
