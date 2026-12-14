@@ -32,6 +32,15 @@ only), enforced by a NetworkPolicy. Pick kernel isolation (`none` or
 `gvisor`) at workspace creation — `gvisor` needs the platform's team
 cluster to have gVisor installed (`coder-demo-eks`).
 
+Defaults to `gvisor`: every workspace runs Claude Code against the AI
+Gateway, an agent with arbitrary shell access, so kernel-level containment
+is the sane default rather than opt-in. `none` stays available for anyone
+trading that off for speed — it skips the sandboxed-kernel overhead and the
+`/dev/mqueue` workaround gVisor needs for Podman's nested `crun`. The
+sibling Docker/dind template (`coder-template-api-python`) can only run
+`none`: `dockerd` needs netfilter/iptables, which gVisor's `runsc` doesn't
+implement.
+
 ## Local API Access
 
 ```bash

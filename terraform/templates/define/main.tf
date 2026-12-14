@@ -57,17 +57,22 @@ data "coder_parameter" "runtime" {
   name         = "runtime"
   display_name = "Kernel isolation"
   description  = "The RuntimeClass of the workspace Pod. Needs gVisor installed on the cluster's workspaces node pool."
-  default      = "none"
-  type         = "string"
-  mutable      = false
+  # Every workspace here runs Claude Code against the AI Gateway — an agent
+  # executing arbitrary shell commands — so default to the sandboxed runtime
+  # rather than opt-in. "none" stays selectable for anyone trading containment
+  # for speed. (The sibling Docker/dind template can't offer gVisor at all:
+  # dockerd needs netfilter/iptables, which runsc doesn't implement.)
+  default = "gvisor"
+  type    = "string"
+  mutable = false
 
+  option {
+    name  = "gVisor (recommended — sandboxes the agent's shell access)"
+    value = "gvisor"
+  }
   option {
     name  = "None (fastest, shares the node kernel)"
     value = "none"
-  }
-  option {
-    name  = "gVisor"
-    value = "gvisor"
   }
 }
 
